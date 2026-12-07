@@ -26,6 +26,10 @@ const deletionRetryInterval = time.Minute
 // maxSize is reported to the runner, which refuses a max_instances above it.
 const maxSize = 1000
 
+// maxCreatedPerIncrease bounds a scale-up: fleeting neither updates the group
+// nor deletes servers while Increase runs, and asks again for the rest.
+const maxCreatedPerIncrease = 5
+
 // InstanceGroup is a group of OpenStack servers, configured by its Config.
 type InstanceGroup struct {
 	Config
@@ -195,11 +199,11 @@ func (g *InstanceGroup) Update(ctx context.Context, update func(id string, state
 	return nil
 }
 
-// Increase creates up to n servers, fewer during a backoff, and returns how
-// many it created. It returns an error only when it created none: fleeting
-// drops the result of a failed gRPC call.
+// Increase creates up to n servers, at most maxCreatedPerIncrease and fewer
+// during a backoff, and returns how many it created. It returns an error only
+// when it created none: fleeting drops the result of a failed gRPC call.
 func (g *InstanceGroup) Increase(ctx context.Context, n int) (int, error) {
-	allowed, pause := g.backoff.allowed(n, time.Now())
+	allowed, pause := g.backoff.allowed(min(n, maxCreatedPerIncrease), time.Now())
 	switch {
 	case pause > 0:
 		g.log.Debug("scale-up paused", "remaining", pause.String())
