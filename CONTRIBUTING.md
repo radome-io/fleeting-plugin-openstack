@@ -50,9 +50,10 @@ tag. If that fails too, it names the tag to clean up by hand.
 
 ### With fnox
 
-[fnox](https://fnox.jdx.dev) can fetch these from a secret manager, writing
-`clouds.yaml` and the SSH key to temporary files deleted after the run. For
-example with 1Password, in a `fnox.local.toml`, which Git ignores:
+[fnox](https://fnox.jdx.dev), which `mise.toml` does not install, can fetch
+these from a secret manager, writing `clouds.yaml` to a temporary file deleted
+after the run. For example with 1Password, in a `fnox.local.toml`, which Git
+ignores:
 
 ```toml
 [providers.op]
@@ -62,9 +63,7 @@ vault = "Private"
 [secrets]
 FLEETING_OPENSTACK_CLOUD = { default = "mycloud" }
 FLEETING_OPENSTACK_CLOUDS_CONFIG = { provider = "op", value = "OpenStack CI/clouds.yaml", as_file = true }
-FLEETING_OPENSTACK_SSH_KEY_FILE = { provider = "op", value = "OpenStack CI/private key", as_file = true }
 FLEETING_OPENSTACK_SSH_USERNAME = { default = "ubuntu" }
-FLEETING_OPENSTACK_KEY_NAME = { default = "fleeting-test" }
 FLEETING_OPENSTACK_FLAVOR = { default = "m1.small" }
 FLEETING_OPENSTACK_IMAGE = { default = "Ubuntu 24.04" }
 FLEETING_OPENSTACK_NETWORK = { default = "public" }
