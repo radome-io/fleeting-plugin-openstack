@@ -1,6 +1,8 @@
 package openstack
 
 import (
+	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -15,10 +17,9 @@ import (
 	"gitlab.com/gitlab-org/fleeting/fleeting/provider"
 )
 
-// keyBits is the size of the keys the plugin generates, ssh-keygen's default.
-// RSA is the one type every sshd accepts: FIPS systems refuse Ed25519, and
-// some hardened ones ECDSA.
-const keyBits = 3072
+// rsaBits is the size of the RSA keys the plugin generates, ssh-keygen's
+// default.
+const rsaBits = 3072
 
 // maxKeyMisses is how many listings in a row may miss a server before the
 // plugin forgets its key: fleeting forgets the server after as many.
@@ -30,11 +31,26 @@ type sshKey struct {
 	public  string // authorized_keys line, for Nova
 }
 
-// newSSHKey generates a key.
-func newSSHKey() (sshKey, error) {
-	key, err := rsa.GenerateKey(rand.Reader, keyBits)
+// newSSHKey generates a key of a key_type.
+func newSSHKey(keyType string) (sshKey, error) {
+	var key crypto.Signer
+	var err error
+
+	switch keyType {
+	case "", "rsa":
+		key, err = rsa.GenerateKey(rand.Reader, rsaBits)
+	case "ed25519":
+		_, key, err = ed25519.GenerateKey(rand.Reader)
+	default:
+		return sshKey{}, fmt.Errorf("generate an SSH key: unknown type %q", keyType)
+	}
 	if err != nil {
 		return sshKey{}, fmt.Errorf("generate an SSH key: %w", err)
+	}
+
+	public, err := authorizedKey(key.Public())
+	if err != nil {
+		return sshKey{}, err
 	}
 
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -42,22 +58,32 @@ func newSSHKey() (sshKey, error) {
 		return sshKey{}, fmt.Errorf("encode the SSH key: %w", err)
 	}
 
-	return sshKey{
-		private: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}),
-		public:  authorizedKey(&key.PublicKey),
-	}, nil
+	return sshKey{private: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), public: public}, nil
 }
 
-// authorizedKey encodes an RSA public key as an authorized_keys line: the
-// key type, then its wire encoding (RFC 4253, section 6.6) in base64.
-func authorizedKey(key *rsa.PublicKey) string {
+// authorizedKey encodes a public key as an authorized_keys line: its type,
+// then its wire encoding in base64 (RFC 4253, section 6.6, and RFC 8709,
+// section 4).
+func authorizedKey(key crypto.PublicKey) (string, error) {
+	var keyType string
+	var fields [][]byte
+
+	switch key := key.(type) {
+	case *rsa.PublicKey:
+		keyType, fields = "ssh-rsa", [][]byte{mpint(big.NewInt(int64(key.E))), mpint(key.N)}
+	case ed25519.PublicKey:
+		keyType, fields = "ssh-ed25519", [][]byte{key}
+	default:
+		return "", fmt.Errorf("encode the SSH key: unsupported %T", key)
+	}
+
 	var wire []byte
-	for _, field := range [][]byte{[]byte("ssh-rsa"), mpint(big.NewInt(int64(key.E))), mpint(key.N)} {
+	for _, field := range append([][]byte{[]byte(keyType)}, fields...) {
 		wire = binary.BigEndian.AppendUint32(wire, uint32(len(field))) //nolint:gosec // a field is a few hundred bytes at most
 		wire = append(wire, field...)
 	}
 
-	return "ssh-rsa " + base64.StdEncoding.EncodeToString(wire)
+	return keyType + " " + base64.StdEncoding.EncodeToString(wire), nil
 }
 
 // mpint encodes a positive integer as an SSH mpint, without its length: big
@@ -71,9 +97,18 @@ func mpint(n *big.Int) []byte {
 	return b
 }
 
-// checkProvisioning fails for settings the plugin cannot provision
-// credentials with.
-func checkProvisioning(settings provider.Settings, keyName string) error {
+// checkCredentials fails for settings that do not fit the credentials: static,
+// or provisioned by the plugin.
+func (c *Config) checkCredentials(settings provider.Settings) error {
+	if settings.UseStaticCredentials {
+		if c.KeyType != "" {
+			return errors.New("plugin_config: key_type needs use_static_credentials = false in connector_config: " +
+				"it is the type of the keys the plugin provisions")
+		}
+
+		return nil
+	}
+
 	var errs []error
 
 	if settings.Username == "" {
@@ -83,7 +118,7 @@ func checkProvisioning(settings provider.Settings, keyName string) error {
 	if len(settings.Key) > 0 {
 		errs = append(errs, errors.New("connector_config: key_path needs use_static_credentials = true"))
 	}
-	if keyName != "" {
+	if c.Server.KeyName != "" {
 		errs = append(errs, errors.New("plugin_config: server.key_name needs use_static_credentials = true "+
 			"in connector_config: the plugin gives each server a key pair of its own"))
 	}

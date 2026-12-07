@@ -44,6 +44,7 @@ command over SSH. It is not required for a pull request. It reads:
 | `FLEETING_OPENSTACK_SSH_USERNAME` | The image's SSH user. |
 | `FLEETING_OPENSTACK_SSH_KEY_FILE` | The private key of a Nova key pair, for static credentials. Without it, the plugin provisions a key per server, for the image's default user. |
 | `FLEETING_OPENSTACK_KEY_NAME` | That key pair, with `FLEETING_OPENSTACK_SSH_KEY_FILE`. |
+| `FLEETING_OPENSTACK_KEY_TYPE` | The `key_type` of the keys the plugin provisions. |
 
 When it ends, even on a failure, the test deletes every server left with its
 tag. If that fails too, it names the tag to clean up by hand.

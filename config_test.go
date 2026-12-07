@@ -31,6 +31,8 @@ func TestValidate(t *testing.T) {
 		{name: "valid", change: func(*Config) {}},
 		{name: "ipv6", change: func(c *Config) { c.AddressFamily = "ipv6" }},
 		{name: "build timeout", change: func(c *Config) { c.BuildTimeout = "30m" }},
+		{name: "rsa keys", change: func(c *Config) { c.KeyType = "rsa" }},
+		{name: "ed25519 keys", change: func(c *Config) { c.KeyType = "ed25519" }},
 		{name: "server tags", change: func(c *Config) { c.Server.Tags = []string{"team:ci", "env:prod"} }},
 		{name: "tag of 60 characters, not bytes", change: func(c *Config) { c.Tag = strings.Repeat("é", 60) }},
 		{
@@ -186,6 +188,11 @@ func TestValidate(t *testing.T) {
 			name:   "unknown address family",
 			change: func(c *Config) { c.AddressFamily = "ip4" },
 			err:    `address_family "ip4" must be ipv4 or ipv6`,
+		},
+		{
+			name:   "unknown key type",
+			change: func(c *Config) { c.KeyType = "ecdsa" },
+			err:    `key_type "ecdsa" must be rsa or ed25519`,
 		},
 	}
 
