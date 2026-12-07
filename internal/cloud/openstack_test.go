@@ -346,17 +346,18 @@ func TestFindImage(t *testing.T) {
 		query := r.URL.Query()
 		assert.Equal(t, "active", query.Get("status"))
 		assert.Equal(t, "created_at:desc", query.Get("sort"))
+		assert.Equal(t, "1", query.Get("limit"), "only the newest image is fetched")
 
-		if query.Get("name") != "runner" {
+		if query.Get("name") != "runner" || !assert.Empty(t, query.Get("marker"), "the next page is not fetched") {
 			respond(t, w, http.StatusOK, `{"images": []}`)
 
 			return
 		}
 
-		respond(t, w, http.StatusOK, `{"images": [
-			{"id": "image-new", "name": "runner", "status": "active", "os_type": "linux", "architecture": "aarch64"},
-			{"id": "image-old", "name": "runner", "status": "active"}
-		]}`)
+		respond(t, w, http.StatusOK, `{
+			"images": [{"id": "image-new", "name": "runner", "status": "active", "os_type": "linux", "architecture": "aarch64"}],
+			"next": "/images?name=runner&status=active&sort=created_at:desc&limit=1&marker=image-new"
+		}`)
 	})
 	mux.HandleFunc("GET /image/images/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("id") != "image-ubuntu" {

@@ -22,6 +22,7 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/security/groups"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/networks"
 	"github.com/gophercloud/gophercloud/v2/openstack/utils"
+	"github.com/gophercloud/gophercloud/v2/pagination"
 )
 
 // Nova microversions: 2.52 is the first that tags a server at creation, 2.67
@@ -289,24 +290,28 @@ func (o *openStack) CheckKeyPair(ctx context.Context, name string) error {
 }
 
 func (o *openStack) FindImage(ctx context.Context, ref string) (Image, error) {
+	// A scale-up looks the image up: fetch the newest one only, not every
+	// image left with that name.
 	opts := images.ListOpts{
 		Name:   ref,
 		Status: images.ImageStatusActive,
 		Sort:   "created_at:desc",
+		Limit:  1,
 	}
 
-	pages, err := images.List(o.glance, opts).AllPages(ctx)
+	var newest []images.Image
+	err := images.List(o.glance, opts).EachPage(ctx, func(_ context.Context, page pagination.Page) (bool, error) {
+		var err error
+		newest, err = images.ExtractImages(page)
+
+		return false, err
+	})
 	if err != nil {
 		return Image{}, fmt.Errorf("list images named %q: %w", ref, err)
 	}
 
-	named, err := images.ExtractImages(pages)
-	if err != nil {
-		return Image{}, fmt.Errorf("read images named %q: %w", ref, err)
-	}
-
-	if len(named) > 0 {
-		return toImage(named[0]), nil
+	if len(newest) > 0 {
+		return toImage(newest[0]), nil
 	}
 
 	return o.GetImage(ctx, ref)
