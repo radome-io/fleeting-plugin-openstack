@@ -26,8 +26,9 @@ const deletionRetryInterval = time.Minute
 // maxSize is reported to the runner, which refuses a max_instances above it.
 const maxSize = 1000
 
-// maxCreatedPerIncrease bounds a scale-up: fleeting neither updates the group
-// nor deletes servers while Increase runs, and asks again for the rest.
+// maxCreatedPerIncrease bounds a scale-up, and so the servers Nova is asked
+// for at once: fleeting neither updates the group nor deletes servers while
+// Increase runs, and asks again for the rest.
 const maxCreatedPerIncrease = 5
 
 // InstanceGroup is a group of OpenStack servers, configured by its Config.
@@ -213,9 +214,9 @@ func (g *InstanceGroup) Update(ctx context.Context, update func(id string, state
 	return nil
 }
 
-// Increase creates up to n servers, at most maxCreatedPerIncrease and fewer
-// during a backoff, and returns how many it created. It returns an error only
-// when it created none: fleeting drops the result of a failed gRPC call.
+// Increase creates up to n servers at once, at most maxCreatedPerIncrease and
+// fewer during a backoff, and returns how many it created. It returns an error
+// only when it created none: fleeting drops the result of a failed gRPC call.
 func (g *InstanceGroup) Increase(ctx context.Context, n int) (int, error) {
 	allowed, pause := g.backoff.allowed(min(n, maxCreatedPerIncrease), time.Now())
 	switch {
@@ -249,7 +250,8 @@ func (g *InstanceGroup) Increase(ctx context.Context, n int) (int, error) {
 	}
 }
 
-// create creates n servers, stopping at the first failure.
+// create creates n servers at once, and returns how many it created and why
+// the others failed.
 func (g *InstanceGroup) create(ctx context.Context, n int) (int, error) {
 	image, err := g.client.FindImage(ctx, g.Server.Image)
 	if err != nil {
@@ -257,13 +259,24 @@ func (g *InstanceGroup) create(ctx context.Context, n int) (int, error) {
 	}
 	g.rememberImage(image.ID, image)
 
-	for created := range n {
-		if err := g.createServer(ctx, image.ID); err != nil {
-			return created, err
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range errs {
+		// Nova takes a second or more to accept a server, longer with a key
+		// pair to import and delete: in parallel, a scale-up takes as long as
+		// one creation.
+		wg.Go(func() { errs[i] = g.createServer(ctx, image.ID) })
+	}
+	wg.Wait()
+
+	created := 0
+	for _, err := range errs {
+		if err == nil {
+			created++
 		}
 	}
 
-	return n, nil
+	return created, errors.Join(errs...)
 }
 
 // createServer creates a server. Unless the credentials are static, the server

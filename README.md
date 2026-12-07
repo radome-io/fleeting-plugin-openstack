@@ -238,10 +238,10 @@ Servers in `BUILD` are creating. Servers in `ACTIVE`, `MIGRATING`, `REBOOT` or
 `ERROR` or `SHUTOFF`, or still in `BUILD` after `build_timeout`, and retries
 failed deletions every minute.
 
-Servers are created and deleted one at a time, up to the first failure, such
-as an exceeded quota. A scale-up creates 5 servers at most, since fleeting
-neither lists nor deletes servers while one runs. The runner asks again for the
-rest.
+A scale-up creates up to 5 servers at once, since fleeting neither lists nor
+deletes servers while one runs. Servers are deleted one at a time, up to the
+first failure. The runner asks again for the rest, such as the servers an
+exceeded quota refused.
 
 When new servers cannot be created or fail to come up, the plugin pauses
 scale-ups for 30 seconds, then tries a single server. Each failure in a row
