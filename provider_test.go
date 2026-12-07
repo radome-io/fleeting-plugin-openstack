@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -55,16 +56,21 @@ func newGroup(backend cloud.Client, config Config) *InstanceGroup {
 	}
 }
 
-// fakeKeys returns a generator of fake keys, numbered from 1, faster than
-// RSA ones.
+// fakeKeys returns a generator of fake keys, faster than RSA ones: the private
+// key of "ssh-rsa key-1" is "private key-1".
 func fakeKeys() func() (sshKey, error) {
-	var n int
+	var n atomic.Int32
 
 	return func() (sshKey, error) {
-		n++
+		key := fmt.Sprintf("key-%d", n.Add(1))
 
-		return sshKey{private: fmt.Appendf(nil, "private key %d", n), public: fmt.Sprintf("ssh-rsa public-key-%d", n)}, nil
+		return sshKey{private: []byte("private " + key), public: "ssh-rsa " + key}, nil
 	}
+}
+
+// privateKeyOf returns the private key of a fake public key.
+func privateKeyOf(publicKey string) []byte {
+	return []byte("private " + strings.TrimPrefix(publicKey, "ssh-rsa "))
 }
 
 func initGroup(t *testing.T, backend cloud.Client, config Config) *InstanceGroup {
@@ -529,6 +535,22 @@ func TestIncreaseCreatesFiveServersAtMost(t *testing.T) {
 	assert.Len(t, backend.Created(), 5)
 }
 
+func TestIncreaseCreatesTheServersAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := newBackend()
+		g := initGroupWith(t, backend, validConfig(), provisionedCredentials)
+		g.client = slowCreate{backend}
+		before := time.Now()
+
+		succeeded, err := g.Increase(t.Context(), 5)
+
+		require.NoError(t, err)
+		assert.Equal(t, 5, succeeded)
+		assert.Equal(t, time.Second, time.Since(before), "as long as one creation")
+		assert.Empty(t, backend.ImportedKeyPairs())
+	})
+}
+
 func TestIncreaseTagsServers(t *testing.T) {
 	backend := newBackend()
 	config := validConfig()
@@ -666,14 +688,14 @@ func TestIncreaseFails(t *testing.T) {
 	succeeded, err := g.Increase(t.Context(), 3)
 
 	assert.Zero(t, succeeded)
-	require.EqualError(t, err, "flavor too small for the image")
-	assert.Equal(t, 1, backend.CreateAttempts(), "the first failure stops the scale-up")
+	require.ErrorIs(t, err, backend.CreateErr)
+	assert.Equal(t, 3, backend.CreateAttempts(), "the servers are created at once")
 
 	succeeded, err = g.Increase(t.Context(), 3)
 
 	assert.Zero(t, succeeded)
 	require.NoError(t, err, "a scale-up that created nothing pauses the next ones")
-	assert.Equal(t, 1, backend.CreateAttempts())
+	assert.Equal(t, 3, backend.CreateAttempts())
 }
 
 func TestIncreaseCanceledStartsNoPause(t *testing.T) {
@@ -702,7 +724,7 @@ func TestIncreaseReportsAPartialScaleUp(t *testing.T) {
 	require.NoError(t, err, "an error would make fleeting forget the server created")
 	assert.Equal(t, 1, succeeded)
 	assert.Len(t, backend.Created(), 1)
-	assert.Equal(t, 2, backend.CreateAttempts())
+	assert.Equal(t, 3, backend.CreateAttempts())
 }
 
 func TestIncreaseFailsWithoutTheImage(t *testing.T) {
@@ -725,18 +747,23 @@ func TestIncreaseProvisionsAKeyPerServer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, succeeded)
 
-	for i, req := range backend.Created() {
-		id := fmt.Sprintf("server-%d", i+1)
+	for _, req := range backend.Created() {
 		assert.Equal(t, req.Name, req.KeyName, "the key pair is named after its server")
-		assert.Equal(t, fmt.Sprintf("ssh-rsa public-key-%d", i+1), backend.PublicKey(id))
+	}
+
+	publicKeys := make(map[string]bool)
+	for _, id := range []string{"server-1", "server-2"} {
+		publicKey := backend.PublicKey(id)
+		publicKeys[publicKey] = true
 
 		boot(t, backend, id)
 		info, err := g.ConnectInfo(t.Context(), id)
 		require.NoError(t, err)
-		assert.Equal(t, fmt.Appendf(nil, "private key %d", i+1), info.Key, "the private key of the server's public key")
+		assert.Equal(t, privateKeyOf(publicKey), info.Key, "the private key of the server's public key")
 		assert.Equal(t, "ubuntu", info.Username)
 		assert.False(t, info.UseStaticCredentials)
 	}
+	assert.Len(t, publicKeys, 2, "each server has a key of its own")
 	assert.Empty(t, backend.ImportedKeyPairs(), "Nova keeps the public key with the server")
 }
 
@@ -784,7 +811,7 @@ func TestIncreaseFailsWhenTheKeyPairCannotBeImported(t *testing.T) {
 	succeeded, err := g.Increase(t.Context(), 2)
 
 	assert.Zero(t, succeeded)
-	require.EqualError(t, err, "quota exceeded for key pairs")
+	require.ErrorIs(t, err, backend.ImportKeyPairErr)
 	assert.Zero(t, backend.CreateAttempts())
 }
 
@@ -1145,7 +1172,7 @@ func TestConnectInfoProvisionsSSHKeysOnly(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, []byte("private key 1"), info.Key)
+			assert.Equal(t, privateKeyOf(backend.PublicKey("server-1")), info.Key)
 		})
 	}
 }
@@ -1187,6 +1214,17 @@ type unreachable struct {
 
 func (unreachable) GetServer(context.Context, string) (cloud.Server, error) {
 	return cloud.Server{}, errors.New("compute API unavailable")
+}
+
+// slowCreate takes a second to create a server, as Nova can.
+type slowCreate struct {
+	*fake.Client
+}
+
+func (c slowCreate) CreateServer(ctx context.Context, req cloud.CreateRequest) (string, error) {
+	time.Sleep(time.Second)
+
+	return c.Client.CreateServer(ctx, req)
 }
 
 // cancelOnCreate cancels the scale-up while the server is created, and, like
