@@ -10,7 +10,7 @@ golangci-lint = "2"
 git-cliff = "2"
 syft = "1"
 "go:golang.org/x/vuln/cmd/govulncheck" = "1"
-"go:gitlab.com/gitlab-org/fleeting/fleeting-artifact/cmd/fleeting-artifact" = "0.0.0-20261028004323-4b6f2931bc9b"
+"go:gitlab.com/gitlab-org/fleeting/fleeting-artifact/cmd/fleeting-artifact" = "0.0.0-20261202062547-64b660b2eb34"
 gh = "2"
 
 [tasks.build]

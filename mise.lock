@@ -66,9 +66,9 @@ checksum = "sha256:91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0
 url = "https://dl.google.com/go/go1.27.4.darwin-arm64.tar.gz"
 
 [[tools."go:gitlab.com/gitlab-org/fleeting/fleeting-artifact/cmd/fleeting-artifact"]]
-version = "0.0.0-20261028004323-4b6f2931bc9b"
+version = "0.0.0-20261202062547-64b660b2eb34"
 backend = "go:gitlab.com/gitlab-org/fleeting/fleeting-artifact/cmd/fleeting-artifact"
-specifiers = ["0.0.0-20261028004323-4b6f2931bc9b"]
+specifiers = ["0.0.0-20261202062547-64b660b2eb34"]
 
 [[tools."go:golang.org/x/vuln/cmd/govulncheck"]]
 version = "1.10.0"
