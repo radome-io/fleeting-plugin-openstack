@@ -27,6 +27,10 @@ var staticCredentials = provider.Settings{
 	ConnectorConfig: provider.ConnectorConfig{Username: "runner", UseStaticCredentials: true},
 }
 
+var provisionedCredentials = provider.Settings{
+	ConnectorConfig: provider.ConnectorConfig{Username: "ubuntu"},
+}
+
 func newBackend() *fake.Client {
 	return &fake.Client{
 		RegionName:     "RegionOne",
@@ -47,17 +51,47 @@ func newGroup(backend cloud.Client, config Config) *InstanceGroup {
 		connect: func(context.Context, cloud.Options) (cloud.Client, error) {
 			return backend, nil
 		},
+		newKey: fakeKeys(),
+	}
+}
+
+// fakeKeys returns a generator of fake keys, numbered from 1, faster than
+// RSA ones.
+func fakeKeys() func() (sshKey, error) {
+	var n int
+
+	return func() (sshKey, error) {
+		n++
+
+		return sshKey{private: fmt.Appendf(nil, "private key %d", n), public: fmt.Sprintf("ssh-rsa public-key-%d", n)}, nil
 	}
 }
 
 func initGroup(t *testing.T, backend cloud.Client, config Config) *InstanceGroup {
 	t.Helper()
 
+	return initGroupWith(t, backend, config, staticCredentials)
+}
+
+func initGroupWith(t *testing.T, backend cloud.Client, config Config, settings provider.Settings) *InstanceGroup {
+	t.Helper()
+
 	g := newGroup(backend, config)
-	_, err := g.Init(t.Context(), hclog.NewNullLogger(), staticCredentials)
+	_, err := g.Init(t.Context(), hclog.NewNullLogger(), settings)
 	require.NoError(t, err)
 
 	return g
+}
+
+// boot makes a server running, with an address.
+func boot(t *testing.T, backend *fake.Client, id string) {
+	t.Helper()
+
+	s, err := backend.GetServer(t.Context(), id)
+	require.NoError(t, err)
+	s.Status = "ACTIVE"
+	s.Addresses = []cloud.Address{{Network: "public", IP: "203.0.113.10", Version: 4}}
+	require.NoError(t, backend.Set(s))
 }
 
 func states(t *testing.T, g *InstanceGroup) map[string]provider.State {
@@ -114,9 +148,23 @@ func TestInitFails(t *testing.T) {
 			err:      "plugin_config: cloud is required",
 		},
 		{
-			name:   "no static credentials",
+			name:   "provisioned credentials without a username",
 			change: func(*Config) {},
-			err:    "connector_config: use_static_credentials must be true",
+			err:    "connector_config: username is required",
+		},
+		{
+			name:   "provisioned credentials with a key",
+			change: func(*Config) {},
+			settings: provider.Settings{
+				ConnectorConfig: provider.ConnectorConfig{Username: "ubuntu", Key: []byte("-----BEGIN PRIVATE KEY-----")},
+			},
+			err: "connector_config: key_path needs use_static_credentials = true",
+		},
+		{
+			name:     "provisioned credentials with a key pair",
+			change:   func(c *Config) { c.Server.KeyName = "runner" },
+			settings: provisionedCredentials,
+			err:      "plugin_config: server.key_name needs use_static_credentials = true",
 		},
 		{
 			name:     "unknown flavor",
@@ -170,6 +218,58 @@ func TestInitFails(t *testing.T) {
 
 			_, err := g.Init(t.Context(), hclog.NewNullLogger(), tt.settings)
 
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
+}
+
+func TestInitProvisionsSSHKeysOnly(t *testing.T) {
+	tests := []struct {
+		name     string
+		image    string
+		os       string
+		protocol provider.Protocol
+		err      string
+	}{
+		{name: "linux image", image: "Ubuntu 24.04"},
+		{name: "ssh on a windows image", image: "Windows Server 2025", protocol: provider.ProtocolSSH},
+		{
+			name:     "winrm",
+			image:    "Ubuntu 24.04",
+			protocol: provider.ProtocolWinRM,
+			err:      "connector_config: the plugin provisions SSH keys, not winrm credentials",
+		},
+		{
+			name:  "windows defaults to winrm",
+			image: "Ubuntu 24.04",
+			os:    "windows",
+			err:   "connector_config: the plugin provisions SSH keys, not winrm credentials",
+		},
+		{
+			name:  "windows image",
+			image: "Windows Server 2025",
+			err: "connector_config: the plugin provisions SSH keys, not winrm credentials: " +
+				`set protocol = "ssh", or use_static_credentials = true`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := newBackend()
+			backend.Images["Windows Server 2025"] = cloud.Image{ID: "image-windows", OSType: "windows"}
+			config := validConfig()
+			config.Server.Image = tt.image
+			settings := provisionedCredentials
+			settings.OS = tt.os
+			settings.Protocol = tt.protocol
+
+			_, err := newGroup(backend, config).Init(t.Context(), hclog.NewNullLogger(), settings)
+
+			if tt.err == "" {
+				require.NoError(t, err)
+
+				return
+			}
 			require.ErrorContains(t, err, tt.err)
 		})
 	}
@@ -617,6 +717,115 @@ func TestIncreaseFailsWithoutTheImage(t *testing.T) {
 	assert.Empty(t, backend.Created())
 }
 
+func TestIncreaseProvisionsAKeyPerServer(t *testing.T) {
+	backend := newBackend()
+	g := initGroupWith(t, backend, validConfig(), provisionedCredentials)
+
+	succeeded, err := g.Increase(t.Context(), 2)
+	require.NoError(t, err)
+	require.Equal(t, 2, succeeded)
+
+	for i, req := range backend.Created() {
+		id := fmt.Sprintf("server-%d", i+1)
+		assert.Equal(t, req.Name, req.KeyName, "the key pair is named after its server")
+		assert.Equal(t, fmt.Sprintf("ssh-rsa public-key-%d", i+1), backend.PublicKey(id))
+
+		boot(t, backend, id)
+		info, err := g.ConnectInfo(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, fmt.Appendf(nil, "private key %d", i+1), info.Key, "the private key of the server's public key")
+		assert.Equal(t, "ubuntu", info.Username)
+		assert.False(t, info.UseStaticCredentials)
+	}
+	assert.Empty(t, backend.ImportedKeyPairs(), "Nova keeps the public key with the server")
+}
+
+func TestIncreaseDeletesTheKeyPairOfAFailedCreation(t *testing.T) {
+	backend := newBackend()
+	g := initGroupWith(t, backend, validConfig(), provisionedCredentials)
+	backend.CreateErr = errors.New("flavor too small for the image")
+
+	_, err := g.Increase(t.Context(), 1)
+
+	require.EqualError(t, err, "flavor too small for the image")
+	assert.Equal(t, 1, backend.CreateAttempts())
+	assert.Empty(t, backend.ImportedKeyPairs())
+}
+
+func TestIncreaseDeletesTheKeyPairOfACanceledCreation(t *testing.T) {
+	backend := newBackend()
+	g := initGroupWith(t, backend, validConfig(), provisionedCredentials)
+	ctx, cancel := context.WithCancel(t.Context())
+	g.client = cancelOnCreate{Client: backend, cancel: cancel}
+
+	_, err := g.Increase(ctx, 1)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, backend.ImportedKeyPairs(), "the runner cancels a scale-up when it stops")
+}
+
+func TestIncreaseDeletesTheKeyPairOfAFailedImport(t *testing.T) {
+	backend := newBackend()
+	g := initGroupWith(t, backend, validConfig(), provisionedCredentials)
+	g.client = lostImport{backend}
+
+	_, err := g.Increase(t.Context(), 1)
+
+	require.ErrorContains(t, err, "connection reset by peer")
+	assert.Zero(t, backend.CreateAttempts())
+	assert.Empty(t, backend.ImportedKeyPairs(), "Nova may create a key pair, and the response get lost")
+}
+
+func TestIncreaseFailsWhenTheKeyPairCannotBeImported(t *testing.T) {
+	backend := newBackend()
+	g := initGroupWith(t, backend, validConfig(), provisionedCredentials)
+	backend.ImportKeyPairErr = errors.New("quota exceeded for key pairs")
+
+	succeeded, err := g.Increase(t.Context(), 2)
+
+	assert.Zero(t, succeeded)
+	require.EqualError(t, err, "quota exceeded for key pairs")
+	assert.Zero(t, backend.CreateAttempts())
+}
+
+func TestIncreaseLogsTheKeyPairsLeft(t *testing.T) {
+	var logs strings.Builder
+	backend := newBackend()
+	backend.DeleteKeyPairErr = errors.New("compute API unavailable")
+	g := newGroup(backend, validConfig())
+	_, err := g.Init(t.Context(), hclog.New(&hclog.LoggerOptions{Output: &logs}), provisionedCredentials)
+	require.NoError(t, err)
+
+	succeeded, err := g.Increase(t.Context(), 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, succeeded, "the server is created all the same")
+	assert.Contains(t, logs.String(), "key_pair="+backend.Created()[0].Name)
+	assert.Contains(t, logs.String(), "delete it by hand")
+}
+
+func TestUpdateForgetsTheKeysOfServersGone(t *testing.T) {
+	backend := newBackend()
+	g := initGroupWith(t, backend, validConfig(), provisionedCredentials)
+	_, err := g.Increase(t.Context(), 1)
+	require.NoError(t, err)
+	require.Len(t, states(t, g), 1)
+
+	_, err = g.Decrease(t.Context(), []string{"server-1"})
+	require.NoError(t, err)
+	backend.Reap()
+
+	for range maxKeyMisses - 1 {
+		states(t, g)
+	}
+	_, known := g.keys.get("server-1")
+	assert.True(t, known, "a listing may leave a server out for a while")
+
+	states(t, g)
+	_, known = g.keys.get("server-1")
+	assert.False(t, known, "fleeting forgets the server after as many listings")
+}
+
 func TestDecrease(t *testing.T) {
 	backend := newBackend()
 	backend.Add(cloud.Server{ID: "a", Status: "ACTIVE"}, groupTag)
@@ -888,6 +1097,59 @@ func TestConnectInfoFails(t *testing.T) {
 	require.ErrorIs(t, err, cloud.ErrNotFound)
 }
 
+func TestConnectInfoFailsWithoutAProvisionedKey(t *testing.T) {
+	backend := newBackend()
+	g := initGroupWith(t, backend, validConfig(), provisionedCredentials)
+	backend.Add(cloud.Server{
+		ID:        "a",
+		Status:    "ACTIVE",
+		ImageID:   "image-ubuntu",
+		Addresses: []cloud.Address{{Network: "public", IP: "203.0.113.10", Version: 4}},
+	}, groupTag)
+
+	_, err := g.ConnectInfo(t.Context(), "a")
+
+	require.EqualError(t, err, "server a has no key: the plugin did not create it, or restarted since")
+}
+
+func TestConnectInfoProvisionsSSHKeysOnly(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol provider.Protocol
+		err      string
+	}{
+		{name: "windows defaults to winrm", err: "server server-1: the plugin provisions SSH keys, not winrm credentials"},
+		{name: "ssh on windows", protocol: provider.ProtocolSSH},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := newBackend()
+			backend.Images["runner"] = cloud.Image{ID: "image-linux"}
+			config := validConfig()
+			config.Server.Image = "runner"
+			settings := provisionedCredentials
+			settings.Protocol = tt.protocol
+			g := initGroupWith(t, backend, config, settings)
+			// A Windows image replaces the one Init checked.
+			backend.Images["runner"] = cloud.Image{ID: "image-windows", OSType: "windows"}
+			_, err := g.Increase(t.Context(), 1)
+			require.NoError(t, err)
+			boot(t, backend, "server-1")
+
+			info, err := g.ConnectInfo(t.Context(), "server-1")
+
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []byte("private key 1"), info.Key)
+		})
+	}
+}
+
 func TestHeartbeat(t *testing.T) {
 	backend := newBackend()
 	g := initGroup(t, backend, validConfig())
@@ -925,4 +1187,38 @@ type unreachable struct {
 
 func (unreachable) GetServer(context.Context, string) (cloud.Server, error) {
 	return cloud.Server{}, errors.New("compute API unavailable")
+}
+
+// cancelOnCreate cancels the scale-up while the server is created, and, like
+// an HTTP call, fails to delete a key pair once its context is canceled.
+type cancelOnCreate struct {
+	*fake.Client
+	cancel context.CancelFunc
+}
+
+func (c cancelOnCreate) CreateServer(ctx context.Context, _ cloud.CreateRequest) (string, error) {
+	c.cancel()
+
+	return "", ctx.Err()
+}
+
+func (c cancelOnCreate) DeleteKeyPair(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	return c.Client.DeleteKeyPair(ctx, name)
+}
+
+// lostImport imports a key pair, then fails as if the response were lost.
+type lostImport struct {
+	*fake.Client
+}
+
+func (c lostImport) ImportKeyPair(ctx context.Context, name, publicKey string) error {
+	if err := c.Client.ImportKeyPair(ctx, name, publicKey); err != nil {
+		return err
+	}
+
+	return errors.New("read the response: connection reset by peer")
 }

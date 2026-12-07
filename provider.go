@@ -34,8 +34,9 @@ const maxCreatedPerIncrease = 5
 type InstanceGroup struct {
 	Config
 
-	// Tests replace connect.
+	// Tests replace connect and newKey.
 	connect func(context.Context, cloud.Options) (cloud.Client, error)
+	newKey  func() (sshKey, error)
 
 	log              hclog.Logger
 	client           cloud.Client
@@ -49,6 +50,7 @@ type InstanceGroup struct {
 	buildTimeout     time.Duration
 	userData         string
 	backoff          backoff
+	keys             keys // unless the credentials are static
 
 	// Fleeting may overlap Update with its shutdown.
 	updateMu  sync.Mutex
@@ -65,14 +67,18 @@ func (g *InstanceGroup) Init(ctx context.Context, log hclog.Logger, settings pro
 	if g.connect == nil {
 		g.connect = cloud.New
 	}
+	if g.newKey == nil {
+		g.newKey = newSSHKey
+	}
 
 	parsed, err := g.validate()
 	if err != nil {
 		return provider.ProviderInfo{}, fmt.Errorf("plugin_config: %w", err)
 	}
 	if !settings.UseStaticCredentials {
-		return provider.ProviderInfo{}, errors.New("connector_config: use_static_credentials must be true, " +
-			"the plugin does not provision credentials")
+		if err := checkProvisioning(settings, g.Server.KeyName); err != nil {
+			return provider.ProviderInfo{}, err
+		}
 	}
 
 	userData, err := g.Server.readUserData()
@@ -132,8 +138,15 @@ func (g *InstanceGroup) Init(ctx context.Context, log hclog.Logger, settings pro
 		}
 	}
 
-	if _, err := client.FindImage(ctx, g.Server.Image); err != nil {
+	image, err := client.FindImage(ctx, g.Server.Image)
+	if err != nil {
 		return provider.ProviderInfo{}, fmt.Errorf("server.image: %w", err)
+	}
+	// Checked here, as the image's os_type may make WinRM the default.
+	if !settings.UseStaticCredentials {
+		if err := checkProtocol(protocol(settings.Protocol, cmp.Or(settings.OS, image.OSType))); err != nil {
+			return provider.ProviderInfo{}, fmt.Errorf("connector_config: %w", err)
+		}
 	}
 
 	g.client = client
@@ -189,6 +202,7 @@ func (g *InstanceGroup) Update(ctx context.Context, update func(id string, state
 		g.logPause(failures, pause, reason)
 	}
 	g.backoff.listed(listed)
+	g.keys.listed(listed)
 
 	for id := range g.deletions {
 		if _, ok := listed[id]; !ok {
@@ -244,33 +258,69 @@ func (g *InstanceGroup) create(ctx context.Context, n int) (int, error) {
 	g.rememberImage(image.ID, image)
 
 	for created := range n {
-		req := cloud.CreateRequest{
-			Name:             g.serverName(),
-			FlavorID:         g.flavorID,
-			ImageID:          image.ID,
-			VolumeSize:       g.Server.VolumeSize,
-			VolumeType:       g.Server.VolumeType,
-			NetworkIDs:       g.networkIDs,
-			SecurityGroupIDs: g.securityGroupIDs,
-			KeyName:          g.Server.KeyName,
-			UserData:         g.userData,
-			ConfigDrive:      g.Server.ConfigDrive,
-			Metadata:         g.Server.Metadata,
-			Tags:             append([]string{g.tag()}, g.Server.Tags...),
-			AvailabilityZone: g.Server.AvailabilityZone,
-			ServerGroupID:    g.serverGroupID,
-		}
-
-		id, err := g.client.CreateServer(ctx, req)
-		if err != nil {
+		if err := g.createServer(ctx, image.ID); err != nil {
 			return created, err
 		}
-
-		g.log.Info("server requested", "id", id, "name", req.Name, "image", image.ID)
-		g.backoff.created(id)
 	}
 
 	return n, nil
+}
+
+// createServer creates a server. Unless the credentials are static, the server
+// gets a key of its own, through a key pair deleted once the server is
+// created: Nova keeps a copy of the public key with the server.
+func (g *InstanceGroup) createServer(ctx context.Context, imageID string) error {
+	req := cloud.CreateRequest{
+		Name:             g.serverName(),
+		FlavorID:         g.flavorID,
+		ImageID:          imageID,
+		VolumeSize:       g.Server.VolumeSize,
+		VolumeType:       g.Server.VolumeType,
+		NetworkIDs:       g.networkIDs,
+		SecurityGroupIDs: g.securityGroupIDs,
+		KeyName:          g.Server.KeyName,
+		UserData:         g.userData,
+		ConfigDrive:      g.Server.ConfigDrive,
+		Metadata:         g.Server.Metadata,
+		Tags:             append([]string{g.tag()}, g.Server.Tags...),
+		AvailabilityZone: g.Server.AvailabilityZone,
+		ServerGroupID:    g.serverGroupID,
+	}
+
+	var key sshKey
+	if !g.settings.UseStaticCredentials {
+		var err error
+		if key, err = g.newKey(); err != nil {
+			return err
+		}
+		// Also when the import fails after Nova created the key pair, and
+		// when the runner cancels the scale-up as it stops.
+		defer g.deleteKeyPair(context.WithoutCancel(ctx), req.Name)
+		if err := g.client.ImportKeyPair(ctx, req.Name, key.public); err != nil {
+			return err
+		}
+		req.KeyName = req.Name
+	}
+
+	id, err := g.client.CreateServer(ctx, req)
+	if err != nil {
+		return err
+	}
+
+	if key.private != nil {
+		g.keys.add(id, key.private)
+	}
+	g.log.Info("server requested", "id", id, "name", req.Name, "image", imageID)
+	g.backoff.created(id)
+
+	return nil
+}
+
+// deleteKeyPair deletes the key pair of a new server.
+func (g *InstanceGroup) deleteKeyPair(ctx context.Context, name string) {
+	if err := g.client.DeleteKeyPair(ctx, name); err != nil {
+		g.log.Error("deleting a key pair failed: delete it by hand if it exists", "key_pair", name, "err", err)
+	}
 }
 
 // Decrease deletes servers, stopping at the first failure, and returns those
@@ -327,11 +377,19 @@ func (g *InstanceGroup) ConnectInfo(ctx context.Context, id string) (provider.Co
 		info.Arch = cmp.Or(info.Arch, arch)
 	}
 
-	if info.Protocol == "" {
-		info.Protocol = provider.ProtocolSSH
-		if info.OS == "windows" {
-			info.Protocol = provider.ProtocolWinRM
+	info.Protocol = protocol(info.Protocol, info.OS)
+
+	if !info.UseStaticCredentials {
+		// A Windows image may have replaced the one Init checked.
+		if err := checkProtocol(info.Protocol); err != nil {
+			return provider.ConnectInfo{}, fmt.Errorf("server %s: %w", id, err)
 		}
+
+		key, ok := g.keys.get(id)
+		if !ok {
+			return provider.ConnectInfo{}, fmt.Errorf("server %s has no key: the plugin did not create it, or restarted since", id)
+		}
+		info.Key = key
 	}
 
 	return info, nil
@@ -447,5 +505,18 @@ func goArch(architecture string) string {
 		return "arm"
 	default:
 		return architecture
+	}
+}
+
+// protocol returns the protocol set in connector_config, or else WinRM for
+// Windows and SSH for other systems.
+func protocol(set provider.Protocol, osName string) provider.Protocol {
+	switch {
+	case set != "":
+		return set
+	case osName == "windows":
+		return provider.ProtocolWinRM
+	default:
+		return provider.ProtocolSSH
 	}
 }

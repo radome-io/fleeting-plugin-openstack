@@ -20,6 +20,7 @@ var _ cloud.Client = (*Client)(nil)
 var (
 	errQuotaExceeded = errors.New("quota exceeded")
 	errLocked        = errors.New("server is locked")
+	errKeyPairExists = errors.New("key pair already exists")
 )
 
 // Client is an in-memory cloud. Change its fields between calls only.
@@ -35,10 +36,12 @@ type Client struct {
 	KeyPairs       map[string]bool
 
 	// Returned by the matching calls when set.
-	ListErr     error
-	CreateErr   error
-	DeleteErr   error
-	GetImageErr error
+	ListErr          error
+	CreateErr        error
+	DeleteErr        error
+	GetImageErr      error
+	ImportKeyPairErr error
+	DeleteKeyPairErr error
 
 	Quota  int             // most servers CreateServer creates, when set
 	Locked map[string]bool // servers DeleteServer refuses to delete
@@ -50,11 +53,13 @@ type Client struct {
 	createAttempts int
 	deleteAttempts map[string]int
 	nextID         int
+	imported       map[string]string // public keys of the key pairs ImportKeyPair created, by name
 }
 
 type entry struct {
-	server cloud.Server
-	tags   []string
+	server    cloud.Server
+	tags      []string
+	publicKey string // of the imported key pair the server was created with
 }
 
 // Add stores a server carrying the given tags.
@@ -115,6 +120,24 @@ func (c *Client) Deleted() []string {
 	return slices.Clone(c.deleted)
 }
 
+// ImportedKeyPairs returns the names of the key pairs ImportKeyPair created
+// and DeleteKeyPair did not delete.
+func (c *Client) ImportedKeyPairs() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Sorted(maps.Keys(c.imported))
+}
+
+// PublicKey returns the public key of the imported key pair a server was
+// created with.
+func (c *Client) PublicKey(id string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.servers[id].publicKey
+}
+
 // Region returns RegionName.
 func (c *Client) Region() string {
 	return c.RegionName
@@ -154,7 +177,7 @@ func (c *Client) GetServer(_ context.Context, id string) (cloud.Server, error) {
 }
 
 // CreateServer adds a server in BUILD. Like Nova, it lists no image for a
-// server that boots from a volume.
+// server that boots from a volume, and refuses an unknown key pair.
 func (c *Client) CreateServer(_ context.Context, req cloud.CreateRequest) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -165,6 +188,10 @@ func (c *Client) CreateServer(_ context.Context, req cloud.CreateRequest) (strin
 	}
 	if c.Quota > 0 && len(c.servers) >= c.Quota {
 		return "", errQuotaExceeded
+	}
+	publicKey, imported := c.imported[req.KeyName]
+	if req.KeyName != "" && !imported && !c.KeyPairs[req.KeyName] {
+		return "", fmt.Errorf("key pair %q: %w", req.KeyName, cloud.ErrNotFound)
 	}
 
 	c.nextID++
@@ -178,8 +205,9 @@ func (c *Client) CreateServer(_ context.Context, req cloud.CreateRequest) (strin
 		c.servers = make(map[string]entry)
 	}
 	c.servers[id] = entry{
-		server: cloud.Server{ID: id, Name: req.Name, Status: "BUILD", Created: time.Now(), ImageID: imageID},
-		tags:   slices.Clone(req.Tags),
+		server:    cloud.Server{ID: id, Name: req.Name, Status: "BUILD", Created: time.Now(), ImageID: imageID},
+		tags:      slices.Clone(req.Tags),
+		publicKey: publicKey,
 	}
 	c.created = append(c.created, req)
 
@@ -256,6 +284,39 @@ func (c *Client) CheckKeyPair(_ context.Context, name string) error {
 	if !c.KeyPairs[name] {
 		return fmt.Errorf("key pair %q: %w", name, cloud.ErrNotFound)
 	}
+
+	return nil
+}
+
+// ImportKeyPair creates a key pair, refusing a name in use.
+func (c *Client) ImportKeyPair(_ context.Context, name, publicKey string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.ImportKeyPairErr != nil {
+		return c.ImportKeyPairErr
+	}
+	if _, ok := c.imported[name]; ok || c.KeyPairs[name] {
+		return fmt.Errorf("import key pair %q: %w", name, errKeyPairExists)
+	}
+
+	if c.imported == nil {
+		c.imported = make(map[string]string)
+	}
+	c.imported[name] = publicKey
+
+	return nil
+}
+
+// DeleteKeyPair deletes a key pair ImportKeyPair created.
+func (c *Client) DeleteKeyPair(_ context.Context, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.DeleteKeyPairErr != nil {
+		return c.DeleteKeyPairErr
+	}
+	delete(c.imported, name)
 
 	return nil
 }
