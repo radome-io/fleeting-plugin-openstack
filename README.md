@@ -143,7 +143,7 @@ runcmd:
 | `server.networks` | Required | Names or IDs. |
 | `server.security_groups` | | Names or IDs. |
 | `server.key_name` | | A Nova key pair, with static credentials. |
-| `server.user_data` | | User data, passed as is. An inline cloud-config must start at the first column: TOML keeps the indentation of multi-line strings. |
+| `server.user_data` | | [User data](#user-data), passed as is. An inline cloud-config must start at the first column: TOML keeps the indentation of multi-line strings. |
 | `server.user_data_file` | | A file to read the user data from, at startup. Excludes `server.user_data`. |
 | `server.config_drive` | `false` | Attach a config drive with the user data and metadata, for clouds without a metadata service. |
 | `server.tags` | | Extra Nova tags. |
@@ -208,6 +208,28 @@ creation.
 
 The keys are for SSH: Windows servers need `protocol = "ssh"`, or static
 credentials for WinRM.
+
+### User data
+
+`server.user_data` is Nova's user data: the plugin passes it as is to every
+server, for the agent of the image to read at first boot. On most images,
+cloud-init runs a cloud-config or a script. On Fedora CoreOS and Flatcar,
+Ignition applies an Ignition config. For example, this Butane config gives
+`core`, the default user of Fedora CoreOS, access to Docker:
+
+```yaml
+variant: fcos
+version: 1.6.0
+passwd:
+  users:
+    - name: core
+      groups: [docker]
+```
+
+Compile it with `butane --strict runner.bu > runner.ign`, and set
+`server.user_data_file = "/etc/gitlab-runner/runner.ign"`. To provision
+credentials, set `username = "core"`. Leave out `instance_ready_command`:
+Fedora CoreOS ships Docker, and Ignition is done before the server starts SSH.
 
 ## How it works
 
