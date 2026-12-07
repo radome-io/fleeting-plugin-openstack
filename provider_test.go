@@ -418,6 +418,17 @@ func TestIncrease(t *testing.T) {
 	assert.Len(t, states(t, g), 2)
 }
 
+func TestIncreaseCreatesFiveServersAtMost(t *testing.T) {
+	backend := newBackend()
+	g := initGroup(t, backend, validConfig())
+
+	succeeded, err := g.Increase(t.Context(), 12)
+
+	require.NoError(t, err)
+	assert.Equal(t, 5, succeeded, "fleeting updates the group between scale-ups, and asks again for the rest")
+	assert.Len(t, backend.Created(), 5)
+}
+
 func TestIncreaseTagsServers(t *testing.T) {
 	backend := newBackend()
 	config := validConfig()
@@ -493,11 +504,11 @@ func TestIncreaseCountsServersFailingTogetherOnce(t *testing.T) {
 	_, err := g.Init(t.Context(), logger, staticCredentials)
 	require.NoError(t, err)
 
-	_, err = g.Increase(t.Context(), 6)
+	_, err = g.Increase(t.Context(), 5)
 	require.NoError(t, err)
-	require.Len(t, states(t, g), 6)
+	require.Len(t, states(t, g), 5)
 
-	for i := 1; i <= 6; i++ {
+	for i := 1; i <= 5; i++ {
 		require.NoError(t, backend.Set(cloud.Server{ID: fmt.Sprintf("server-%d", i), Status: "ERROR"}))
 	}
 	states(t, g)
