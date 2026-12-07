@@ -30,7 +30,9 @@ openstack --os-cloud openstack application credential create fleeting \
   --role compute_operator -f yaml -c id -c secret
 ```
 
-To boot from volumes, add `--role volume_operator`.
+To boot from volumes, add `--role volume_operator`. Compute Operator is
+enough to provision credentials: it lets the plugin create and delete the key
+pairs that give servers their SSH keys.
 
 Replace the entry's `auth` with the credential, and set `auth_type`. The
 password is no longer needed. This guide names the entry `ovh`:
@@ -106,39 +108,35 @@ and Regions** against `max_instances`.
       user_data_file = "/etc/gitlab-runner/cloud-init.yaml"
 
   [runners.autoscaler.connector_config]
-    username = "runner"
-    key_path = "/etc/gitlab-runner/id_ed25519"
-    use_static_credentials = true
+    username = "ubuntu"
 
   [[runners.autoscaler.policy]]
     idle_count = 0
     idle_time = "10m"
 ```
 
-The cloud-init file is the one in the [README](../../README.md#configuration). On
+The plugin gives each server an SSH key for `ubuntu`, the default user of the
+Ubuntu images. The cloud-config of the README's
+[Credentials](../../README.md#credentials) section gives that user Docker. On
 `Ext-Net`, a server's internal and external addresses are the same, so
 `use_external_addr` makes no difference.
 
 ## Checking a project
 
 From a checkout of this repository, the integration test creates up to three
-`b3-8` servers in the project, connects to them over SSH and deletes them.
-Nova key pairs belong to a user: create the test's with the plugin's
-credentials.
+`b3-8` servers in the project, gives each an SSH key, connects to them and
+deletes them:
 
 ```shell
-ssh-keygen -t ed25519 -f ~/.ssh/fleeting-test -N ''
-openstack --os-cloud ovh keypair create --public-key ~/.ssh/fleeting-test.pub fleeting-test
-
 export FLEETING_OPENSTACK_CLOUD=ovh
 export FLEETING_OPENSTACK_FLAVOR=b3-8
 export FLEETING_OPENSTACK_IMAGE="Ubuntu 24.04"
 export FLEETING_OPENSTACK_NETWORK=Ext-Net
-export FLEETING_OPENSTACK_KEY_NAME=fleeting-test
 export FLEETING_OPENSTACK_SSH_USERNAME=ubuntu
-export FLEETING_OPENSTACK_SSH_KEY_FILE=~/.ssh/fleeting-test
 mise run integration
 ```
 
 Set `FLEETING_OPENSTACK_CLOUDS_CONFIG` when `clouds.yaml` is not in a standard
-location.
+location. To check static credentials instead, see
+[CONTRIBUTING.md](../../CONTRIBUTING.md#integration-test): Nova key pairs
+belong to a user, so create the test's with the plugin's credentials.
