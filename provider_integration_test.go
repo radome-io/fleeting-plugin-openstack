@@ -27,6 +27,7 @@ func TestProvisioning(t *testing.T) {
 		Cloud:        cloudName,
 		CloudsConfig: os.Getenv("FLEETING_OPENSTACK_CLOUDS_CONFIG"),
 		Name:         "fleeting-test-" + strings.ToLower(rand.Text()[:8]),
+		KeyType:      os.Getenv("FLEETING_OPENSTACK_KEY_TYPE"),
 		Server: ServerConfig{
 			Flavor:   requireEnv(t, "FLEETING_OPENSTACK_FLAVOR"),
 			Image:    requireEnv(t, "FLEETING_OPENSTACK_IMAGE"),

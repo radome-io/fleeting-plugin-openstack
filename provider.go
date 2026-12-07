@@ -37,7 +37,7 @@ type InstanceGroup struct {
 
 	// Tests replace connect and newKey.
 	connect func(context.Context, cloud.Options) (cloud.Client, error)
-	newKey  func() (sshKey, error)
+	newKey  func(keyType string) (sshKey, error)
 
 	log              hclog.Logger
 	client           cloud.Client
@@ -76,10 +76,8 @@ func (g *InstanceGroup) Init(ctx context.Context, log hclog.Logger, settings pro
 	if err != nil {
 		return provider.ProviderInfo{}, fmt.Errorf("plugin_config: %w", err)
 	}
-	if !settings.UseStaticCredentials {
-		if err := checkProvisioning(settings, g.Server.KeyName); err != nil {
-			return provider.ProviderInfo{}, err
-		}
+	if err := g.checkCredentials(settings); err != nil {
+		return provider.ProviderInfo{}, err
 	}
 
 	userData, err := g.Server.readUserData()
@@ -303,7 +301,7 @@ func (g *InstanceGroup) createServer(ctx context.Context, imageID string) error 
 	var key sshKey
 	if !g.settings.UseStaticCredentials {
 		var err error
-		if key, err = g.newKey(); err != nil {
+		if key, err = g.newKey(g.KeyType); err != nil {
 			return err
 		}
 		// Also when the import fails after Nova created the key pair, and

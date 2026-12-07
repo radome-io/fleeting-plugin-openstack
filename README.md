@@ -153,12 +153,13 @@ runcmd:
 | `address_network` | | The network to connect on, by name or ID, one of `server.networks`. Required when servers have addresses on several networks. |
 | `address_family` | `ipv4` | `ipv4` or `ipv6`. |
 | `build_timeout` | `15m` | How long a server may stay in `BUILD` before it is deleted. |
+| `key_type` | `rsa` | The type of the SSH keys the plugin provisions: `rsa`, of 3072 bits, or `ed25519`, which some FIPS systems refuse. |
 
 The plugin refuses to start on an unknown key, when the flavor, a network,
 a security group, the server group, the key pair or the image does not exist,
 or when `address_network` is not one of `server.networks`. To provision
 credentials, it also needs a `username` and SSH, and neither `key_path` nor
-`server.key_name`.
+`server.key_name`. With static credentials, it refuses `key_type`.
 
 The runner's `max_instances` limits the group, up to 1000 servers.
 
@@ -177,9 +178,9 @@ for Windows.
 ### Credentials
 
 Unless `use_static_credentials` is `true`, the plugin gives each server an SSH
-key of its own. It generates an RSA key, creates the server with a Nova key
-pair of its public key, named after the server, then deletes the key pair:
-Nova keeps the key with the server, and hands it at boot to the image's
+key of its own. It generates a key of `key_type`, creates the server with a
+Nova key pair of its public key, named after the server, then deletes the key
+pair: Nova keeps the key with the server, and hands it at boot to the image's
 default user. cloud-init installs it on most images, and Afterburn on Fedora
 CoreOS. Set `username` to that user, and leave out `key_path` and
 `server.key_name`:

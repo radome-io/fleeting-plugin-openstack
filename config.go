@@ -44,6 +44,10 @@ type Config struct {
 	AddressNetwork string       `json:"address_network"` // name or ID, one of server.networks; required with several networks
 	AddressFamily  string       `json:"address_family"`  // ipv4 (default) or ipv6
 	BuildTimeout   string       `json:"build_timeout"`   // Go duration, default 15m
+	// KeyType is rsa or ed25519, for the keys the plugin provisions. RSA, the
+	// default, is the one type every sshd accepts: some FIPS systems refuse
+	// Ed25519.
+	KeyType string `json:"key_type"`
 }
 
 // ServerConfig is the template of the servers.
@@ -128,6 +132,9 @@ func (c *Config) validate() (parsed, error) {
 	version, err := ipVersion(c.AddressFamily)
 	if err != nil {
 		errs = append(errs, err)
+	}
+	if !slices.Contains([]string{"", "rsa", "ed25519"}, c.KeyType) {
+		errs = append(errs, fmt.Errorf("key_type %q must be rsa or ed25519", c.KeyType))
 	}
 	if len(errs) > 0 {
 		return p, errors.Join(errs...)

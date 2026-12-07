@@ -1,6 +1,7 @@
 package openstack
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,21 +57,24 @@ func newGroup(backend cloud.Client, config Config) *InstanceGroup {
 	}
 }
 
-// fakeKeys returns a generator of fake keys, faster than RSA ones: the private
-// key of "ssh-rsa key-1" is "private key-1".
-func fakeKeys() func() (sshKey, error) {
+// fakeKeys returns a generator of fake keys, faster than real ones: the private
+// key of "ssh-rsa key-1" is "private key-1", and an ed25519 key_type gives
+// "ssh-ed25519 key-1".
+func fakeKeys() func(string) (sshKey, error) {
 	var n atomic.Int32
 
-	return func() (sshKey, error) {
+	return func(keyType string) (sshKey, error) {
 		key := fmt.Sprintf("key-%d", n.Add(1))
 
-		return sshKey{private: []byte("private " + key), public: "ssh-rsa " + key}, nil
+		return sshKey{private: []byte("private " + key), public: "ssh-" + cmp.Or(keyType, "rsa") + " " + key}, nil
 	}
 }
 
 // privateKeyOf returns the private key of a fake public key.
 func privateKeyOf(publicKey string) []byte {
-	return []byte("private " + strings.TrimPrefix(publicKey, "ssh-rsa "))
+	_, key, _ := strings.Cut(publicKey, " ")
+
+	return []byte("private " + key)
 }
 
 func initGroup(t *testing.T, backend cloud.Client, config Config) *InstanceGroup {
@@ -171,6 +175,12 @@ func TestInitFails(t *testing.T) {
 			change:   func(c *Config) { c.Server.KeyName = "runner" },
 			settings: provisionedCredentials,
 			err:      "plugin_config: server.key_name needs use_static_credentials = true",
+		},
+		{
+			name:     "key type with static credentials",
+			change:   func(c *Config) { c.KeyType = "ed25519" },
+			settings: staticCredentials,
+			err:      "plugin_config: key_type needs use_static_credentials = false",
 		},
 		{
 			name:     "unknown flavor",
@@ -765,6 +775,18 @@ func TestIncreaseProvisionsAKeyPerServer(t *testing.T) {
 	}
 	assert.Len(t, publicKeys, 2, "each server has a key of its own")
 	assert.Empty(t, backend.ImportedKeyPairs(), "Nova keeps the public key with the server")
+}
+
+func TestIncreaseProvisionsKeysOfTheKeyType(t *testing.T) {
+	backend := newBackend()
+	config := validConfig()
+	config.KeyType = "ed25519"
+	g := initGroupWith(t, backend, config, provisionedCredentials)
+
+	_, err := g.Increase(t.Context(), 1)
+
+	require.NoError(t, err)
+	assert.Regexp(t, "^ssh-ed25519 ", backend.PublicKey("server-1"))
 }
 
 func TestIncreaseDeletesTheKeyPairOfAFailedCreation(t *testing.T) {
