@@ -23,9 +23,6 @@ func TestProvisioning(t *testing.T) {
 		t.Skip("FLEETING_OPENSTACK_CLOUD is not set")
 	}
 
-	key, err := os.ReadFile(requireEnv(t, "FLEETING_OPENSTACK_SSH_KEY_FILE"))
-	require.NoError(t, err)
-
 	config := Config{
 		Cloud:        cloudName,
 		CloudsConfig: os.Getenv("FLEETING_OPENSTACK_CLOUDS_CONFIG"),
@@ -34,21 +31,29 @@ func TestProvisioning(t *testing.T) {
 			Flavor:   requireEnv(t, "FLEETING_OPENSTACK_FLAVOR"),
 			Image:    requireEnv(t, "FLEETING_OPENSTACK_IMAGE"),
 			Networks: []string{requireEnv(t, "FLEETING_OPENSTACK_NETWORK")},
-			KeyName:  requireEnv(t, "FLEETING_OPENSTACK_KEY_NAME"),
 		},
+	}
+	connector := provider.ConnectorConfig{
+		Username: requireEnv(t, "FLEETING_OPENSTACK_SSH_USERNAME"),
+		Timeout:  10 * time.Minute,
+	}
+
+	// Without a key of its own, the test has the plugin provision one per server.
+	if os.Getenv("FLEETING_OPENSTACK_SSH_KEY_FILE") != "" {
+		key, err := os.ReadFile(requireEnv(t, "FLEETING_OPENSTACK_SSH_KEY_FILE"))
+		require.NoError(t, err)
+
+		connector.Key = key
+		connector.UseStaticCredentials = true
+		config.Server.KeyName = requireEnv(t, "FLEETING_OPENSTACK_KEY_NAME")
 	}
 	t.Cleanup(func() { deleteGroup(t, config) })
 
 	plugin := integration.BuildPluginBinary(t, "cmd/fleeting-plugin-openstack", "fleeting-plugin-openstack")
 
 	integration.TestProvisioning(t, plugin, integration.Config{
-		PluginConfig: config,
-		ConnectorConfig: provider.ConnectorConfig{
-			Username:             requireEnv(t, "FLEETING_OPENSTACK_SSH_USERNAME"),
-			Key:                  key,
-			UseStaticCredentials: true,
-			Timeout:              10 * time.Minute,
-		},
+		PluginConfig:    config,
+		ConnectorConfig: connector,
 		MaxInstances:    3,
 		UseExternalAddr: true,
 	})

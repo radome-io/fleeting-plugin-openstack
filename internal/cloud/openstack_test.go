@@ -481,6 +481,52 @@ func TestCheckKeyPair(t *testing.T) {
 	require.ErrorIs(t, client.CheckKeyPair(t.Context(), "runer"), ErrNotFound)
 }
 
+func TestImportKeyPair(t *testing.T) {
+	var body map[string]any
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /compute/os-keypairs", func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		respond(t, w, http.StatusOK, `{"keypair": {"name": "runner-abcdefgh", "public_key": "ssh-rsa AAAA", "type": "ssh"}}`)
+	})
+
+	err := newTestClient(t, mux).ImportKeyPair(t.Context(), "runner-abcdefgh", "ssh-rsa AAAA")
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{
+		"keypair": map[string]any{"name": "runner-abcdefgh", "public_key": "ssh-rsa AAAA"},
+	}, body)
+}
+
+func TestImportKeyPairFails(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /compute/os-keypairs", func(w http.ResponseWriter, _ *http.Request) {
+		respond(t, w, http.StatusConflict, `{"conflictingRequest": {"code": 409, "message": "Key pair already exists."}}`)
+	})
+
+	err := newTestClient(t, mux).ImportKeyPair(t.Context(), "runner-abcdefgh", "ssh-rsa AAAA")
+
+	require.ErrorContains(t, err, `import key pair "runner-abcdefgh"`)
+}
+
+func TestDeleteKeyPair(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /compute/os-keypairs/runner-abcdefgh", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	})
+	mux.HandleFunc("DELETE /compute/os-keypairs/gone", func(w http.ResponseWriter, _ *http.Request) {
+		respond(t, w, http.StatusNotFound, `{"itemNotFound": {"code": 404}}`)
+	})
+	mux.HandleFunc("DELETE /compute/os-keypairs/broken", func(w http.ResponseWriter, _ *http.Request) {
+		respond(t, w, http.StatusInternalServerError, `{}`)
+	})
+	client := newTestClient(t, mux)
+
+	require.NoError(t, client.DeleteKeyPair(t.Context(), "runner-abcdefgh"))
+	require.NoError(t, client.DeleteKeyPair(t.Context(), "gone"))
+	require.ErrorContains(t, client.DeleteKeyPair(t.Context(), "broken"), `delete key pair "broken"`)
+}
+
 // serveCloud serves mux behind a Keystone listing its compute, image and
 // network endpoints, and returns the path of a clouds.yaml naming it "test".
 func serveCloud(t *testing.T, mux *http.ServeMux) string {

@@ -41,9 +41,9 @@ command over SSH. It is not required for a pull request. It reads:
 | `FLEETING_OPENSTACK_FLAVOR` | A flavor. |
 | `FLEETING_OPENSTACK_IMAGE` | An image with SSH. |
 | `FLEETING_OPENSTACK_NETWORK` | A network the test can reach the servers on. |
-| `FLEETING_OPENSTACK_KEY_NAME` | A Nova key pair. |
 | `FLEETING_OPENSTACK_SSH_USERNAME` | The image's SSH user. |
-| `FLEETING_OPENSTACK_SSH_KEY_FILE` | The private key of the key pair. |
+| `FLEETING_OPENSTACK_SSH_KEY_FILE` | The private key of a Nova key pair, for static credentials. Without it, the plugin provisions a key per server, for the image's default user. |
+| `FLEETING_OPENSTACK_KEY_NAME` | That key pair, with `FLEETING_OPENSTACK_SSH_KEY_FILE`. |
 
 When it ends, even on a failure, the test deletes every server left with its
 tag. If that fails too, it names the tag to clean up by hand.

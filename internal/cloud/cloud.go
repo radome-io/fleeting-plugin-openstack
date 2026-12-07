@@ -23,6 +23,10 @@ type Client interface {
 	FindSecurityGroup(ctx context.Context, ref string) (id string, err error)
 	FindServerGroup(ctx context.Context, ref string) (id string, err error)
 	CheckKeyPair(ctx context.Context, name string) error
+	// ImportKeyPair creates a key pair from a public key in the
+	// authorized_keys format.
+	ImportKeyPair(ctx context.Context, name, publicKey string) error
+	DeleteKeyPair(ctx context.Context, name string) error // succeeds when already gone
 	// FindImage returns the newest active image with that name, or else the
 	// image with that ID.
 	FindImage(ctx context.Context, ref string) (Image, error)

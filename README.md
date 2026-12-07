@@ -30,20 +30,23 @@ configuration, and its release notes say so.
 | Multi-arch servers (amd64, arm64) | ✅ |
 | Broken server cleanup, backoff and retries | ✅ |
 | Boot from volume | ✅ |
-| Credentials provisioned per server | ❌ |
+| Credentials provisioned per server | ✅ SSH keys |
 | Suspend and resume | ❌ |
 
 ## Requirements
 
 - Nova API microversion 2.52 or later, 2.67 with `server.volume_type`.
 - An OpenStack user that can create, list and delete servers, list flavors,
-  networks, security groups and server groups, and read images and key pairs.
-  With `server.volume_size`, it must also be able to create volumes, within
-  the volume quota.
+  networks, security groups and server groups, and read images. It must also
+  be able to create and delete key pairs to provision credentials, or to read
+  the key pair of `server.key_name`. With `server.volume_size`, it must also
+  be able to create volumes, within the volume quota.
 - An image that can run your jobs, or a stock image with user data that
   installs what they need, such as Docker.
-- An SSH key or password the image accepts. The plugin does not provision
-  credentials: set `use_static_credentials = true` in `connector_config`.
+- An image that gives a Nova key pair to its default user, as cloud-init and
+  Fedora CoreOS do, for the plugin to provision an SSH key per server. Or an
+  SSH key or password the image accepts, with `use_static_credentials = true`.
+  See [Credentials](#credentials).
 
 ## Installation
 
@@ -139,7 +142,7 @@ runcmd:
 | `server.volume_type` | | The volume type, with `server.volume_size`. Needs Nova API microversion 2.67. |
 | `server.networks` | Required | Names or IDs. |
 | `server.security_groups` | | Names or IDs. |
-| `server.key_name` | | A Nova key pair. |
+| `server.key_name` | | A Nova key pair, with static credentials. |
 | `server.user_data` | | User data, passed as is. An inline cloud-config must start at the first column: TOML keeps the indentation of multi-line strings. |
 | `server.user_data_file` | | A file to read the user data from, at startup. Excludes `server.user_data`. |
 | `server.config_drive` | `false` | Attach a config drive with the user data and metadata, for clouds without a metadata service. |
@@ -153,7 +156,9 @@ runcmd:
 
 The plugin refuses to start on an unknown key, when the flavor, a network,
 a security group, the server group, the key pair or the image does not exist,
-or when `address_network` is not one of `server.networks`.
+or when `address_network` is not one of `server.networks`. To provision
+credentials, it also needs a `username` and SSH, and neither `key_path` nor
+`server.key_name`.
 
 The runner's `max_instances` limits the group, up to 1000 servers.
 
@@ -168,6 +173,41 @@ image's `os_type` and `architecture` properties, and defaults to linux and
 amd64. A server booted from a volume lists no image: the plugin reads the
 properties of `server.image` instead. The protocol defaults to SSH, or WinRM
 for Windows.
+
+### Credentials
+
+Unless `use_static_credentials` is `true`, the plugin gives each server an SSH
+key of its own. It generates an RSA key, creates the server with a Nova key
+pair of its public key, named after the server, then deletes the key pair:
+Nova keeps the key with the server, and hands it at boot to the image's
+default user. cloud-init installs it on most images, and Afterburn on Fedora
+CoreOS. Set `username` to that user, and leave out `key_path` and
+`server.key_name`:
+
+```toml
+    [runners.autoscaler.connector_config]
+      username = "ubuntu"
+      use_external_addr = true
+```
+
+With the Docker Autoscaler executor, that user needs Docker:
+
+```yaml
+#cloud-config
+runcmd:
+  - curl -fsSL https://get.docker.com | sh
+  - usermod -aG docker ubuntu
+```
+
+The plugin gives the private key to the runner, and keeps it in memory only.
+When the runner restarts, it can reach a server created before only if it
+saved the server's key, with `[runners.autoscaler.state_storage]` enabled; it
+deletes the others. A key pair is named after its server: one is left behind
+when the plugin fails to delete it, which it logs, or is killed during a
+creation.
+
+The keys are for SSH: Windows servers need `protocol = "ssh"`, or static
+credentials for WinRM.
 
 ## How it works
 

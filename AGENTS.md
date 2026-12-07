@@ -11,6 +11,8 @@ plugins: small, explicit, tested. A change that adds lines must earn them.
 - `config.go`: `Config`, the `plugin_config`, with its validation.
 - `state.go`: Nova status to fleeting state, and health.
 - `backoff.go`: the wait before creating servers again after new ones failed.
+- `credentials.go`: the SSH key of each server, when the plugin provisions
+  credentials.
 - `address.go`: which address the runner connects to.
 - `internal/cloud`: the only package that imports gophercloud, with the retry
   policy for API calls (`retry.go`). The provider sees the narrow `Client`
@@ -37,6 +39,12 @@ one cloud go in its guide, under `docs/clouds/`.
   check. Servers that fail before running are the plugin's to space out
   (`backoff.go`).
 - Fleeting has no timeout for instances stuck creating: `build_timeout` is it.
+- Fleeting calls `Update`, `Increase` and `Decrease` in turn, from one loop:
+  a long `Increase` delays the others.
+- The runner calls `ConnectInfo` when it prepares a server, saves the result
+  in its state storage when enabled, and calls it again only after a failure.
+  It deletes a server whose `ConnectInfo` fails then, and at startup, unless
+  VM isolation is on, the servers it saved nothing for.
 - Over gRPC, fleeting drops the result of a call that returns an error. An
   `Increase` or `Decrease` that partly succeeded returns its result without an
   error, and logs the failures. Unit tests call the methods directly, so they

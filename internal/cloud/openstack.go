@@ -289,6 +289,24 @@ func (o *openStack) CheckKeyPair(ctx context.Context, name string) error {
 	return nil
 }
 
+func (o *openStack) ImportKeyPair(ctx context.Context, name, publicKey string) error {
+	opts := keypairs.CreateOpts{Name: name, PublicKey: publicKey}
+	if err := keypairs.Create(ctx, o.nova, opts).Err; err != nil {
+		return fmt.Errorf("import key pair %q: %w", name, err)
+	}
+
+	return nil
+}
+
+func (o *openStack) DeleteKeyPair(ctx context.Context, name string) error {
+	err := keypairs.Delete(ctx, o.nova, name, nil).ExtractErr()
+	if err != nil && !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+		return fmt.Errorf("delete key pair %q: %w", name, err)
+	}
+
+	return nil
+}
+
 func (o *openStack) FindImage(ctx context.Context, ref string) (Image, error) {
 	// A scale-up looks the image up: fetch the newest one only, not every
 	// image left with that name.
